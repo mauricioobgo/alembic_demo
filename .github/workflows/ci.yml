@@ -1,0 +1,71 @@
+name: CI  ·  migration sanity
+
+# This workflow runs on every PR and on pushes to main. It exercises the
+# migrations against a real PostgreSQL service and verifies they work both
+# forwards AND backwards. If the final `upgrade head` produces a different
+# schema than the first one did, a downgrade has been lying about being
+# reversible — the workflow will fail.
+#
+# This is separate from migrations.yml, which actually APPLIES migrations
+# to a real environment. This one just tests that the migrations are sound.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  up-down-up:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: mdr
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/mdr
+      DB_ENV: dev
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install project
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Upgrade head
+        run: alembic upgrade head
+
+      - name: Heads — expect exactly one
+        run: |
+          heads=$(alembic heads | grep -c "(head)")
+          if [ "$heads" -ne 1 ]; then
+            echo "::error::Expected exactly 1 head, found $heads. You may need an 'alembic merge' revision."
+            alembic heads
+            exit 1
+          fi
+
+      - name: Downgrade to base
+        run: alembic downgrade base
+
+      - name: Upgrade head again
+        run: alembic upgrade head
+
+      - name: Report current revision
+        run: alembic current

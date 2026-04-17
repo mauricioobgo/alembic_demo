@@ -1,0 +1,63 @@
+name: Database Migrations
+
+# Trunk-based strategy:
+#   * Every push to `main` runs migrations against the `dev` schema automatically.
+#   * A push of a release tag (v*) runs migrations against `qa`.
+#   * Production (`mdr`) migrations are a manual workflow_dispatch, gated by
+#     an approving reviewer in GitHub Environments. This keeps humans in the
+#     loop for the most sensitive runs while letting lower environments flow
+#     freely from main.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: "Which environment to migrate (dev | qa | prod)"
+        required: true
+        default: "dev"
+        type: choice
+        options: [dev, qa, prod]
+
+jobs:
+  migrate:
+    # The `environment` key binds this job to a GitHub Environment of the same
+    # name, which is where you configure required reviewers, protection rules,
+    # and the DATABASE_URL secret for that tier.
+    environment: ${{ inputs.target_env || (github.ref_type == 'tag' && 'qa' || 'dev') }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      # Always do a dry-run first — Alembic's offline mode prints the SQL
+      # it is about to execute without touching the database. This output
+      # ends up in the job log so a reviewer can audit it later.
+      - name: Generate SQL preview (offline mode)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DB_ENV: ${{ inputs.target_env || (github.ref_type == 'tag' && 'qa' || 'dev') }}
+        run: alembic upgrade head --sql
+
+      - name: Apply migrations
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DB_ENV: ${{ inputs.target_env || (github.ref_type == 'tag' && 'qa' || 'dev') }}
+        run: alembic upgrade head
+
+      - name: Verify current revision
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DB_ENV: ${{ inputs.target_env || (github.ref_type == 'tag' && 'qa' || 'dev') }}
+        run: alembic current
